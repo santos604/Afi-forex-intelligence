@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -76,7 +75,7 @@
     }
 
     .hero {
-      background: linear-gradient(135deg,#142c2b,#101827);
+      background: linear-gradient(135deg, #142c2b, #101827);
       padding: 26px 20px;
     }
 
@@ -98,6 +97,11 @@
       font-weight: bold;
       margin: 6px 3px 6px 0;
       cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
     }
 
     button.secondary {
@@ -133,7 +137,7 @@
 
     .levels {
       display: grid;
-      grid-template-columns: repeat(3,1fr);
+      grid-template-columns: repeat(3, 1fr);
       gap: 8px;
     }
 
@@ -187,11 +191,11 @@
       live market analysis and automated execution.
     </p>
 
-    <button onclick="runAnalysis()">
+    <button type="button" onclick="runAnalysis()">
       Run AI Analysis
     </button>
 
-    <button class="danger" onclick="emergencyStop()">
+    <button type="button" class="danger" onclick="emergencyStop()">
       Emergency Stop
     </button>
   </section>
@@ -281,150 +285,131 @@
 </main>
 
 <script>
-function runAnalysis() {
-  document.getElementById("analysis").innerHTML =
-    "<p class='green'>Sample analysis interface activated.</p>" +
-    "<p class='muted'>Live market data and AI engine are not connected. No real trading signal is being generated.</p>";
+(function () {
+  "use strict";
 
-  document.getElementById("sl").textContent = "--";
-  document.getElementById("tp").textContent = "--";
-  document.getElementById("rr").textContent = "--";
-}
+  const AFI_API = "https://afi-market-data.machariajohnwork.workers.dev/";
+  const AFI_PAIRS = [
+    ["EURUSD", "EUR/USD"],
+    ["GBPUSD", "GBP/USD"],
+    ["USDJPY", "USD/JPY"],
+    ["USDCHF", "USD/CHF"],
+    ["AUDUSD", "AUD/USD"],
+    ["NZDUSD", "NZD/USD"],
+    ["USDCAD", "USD/CAD"],
+    ["XAUUSD", "XAU/USD"]
+  ];
 
-function emergencyStop() {
-  alert("AFI demo: No live trading engine is connected. No live orders were stopped.");
-}
+  let afiRefreshTimer = null;
 
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", function() {
-    navigator.serviceWorker.register("./sw.js")
-      .then(function() {
-        console.log("AFI service worker registered");
-      })
-      .catch(function(error) {
-        console.error("Service worker error:", error);
-      });
-  });
-}
-
-  
-const AFI_API = "https://afi-market-data.machariajohnwork.workers.dev/";
-const AFI_PAIRS = [
-  ["EURUSD", "EUR/USD"],
-  ["GBPUSD", "GBP/USD"],
-  ["USDJPY", "USD/JPY"],
-  ["USDCHF", "USD/CHF"],
-  ["AUDUSD", "AUD/USD"],
-  ["NZDUSD", "NZD/USD"],
-  ["USDCAD", "USD/CAD"],
-  ["XAUUSD", "XAU/USD"]
-];
-
-let afiRefreshTimer = null;
-
-async function afiRefreshPrices() {
-  const button = document.getElementById("afi-refresh");
-  const status = document.getElementById("afi-price-status");
-
-  if (!button || !status) return;
-  if (button.disabled) return;
-
-  button.disabled = true;
-  button.textContent = "Loading prices...";
-
-  let updated = 0;
-
-  try {
-    for (const [pair, symbol] of AFI_PAIRS) {
-      if (window.AFI_ANALYSIS_RUNNING) break;
-      const row = [...document.querySelectorAll("#markets .market")]
-        .find(item =>
-          item.querySelector("b")?.textContent.trim() === pair
-        );
-
-      if (!row) continue;
-
-      const display = row.querySelector("span");
-      if (!display) continue;
-
-      display.textContent = "Loading...";
-
-      try {
-        const url = AFI_API + "?symbol=" +
-          encodeURIComponent(symbol);
-
-        const response = await fetch(url, {
-          cache: "no-store"
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || !data.price) {
-          throw new Error(data.error || "Unavailable");
-        }
-
-        display.textContent = data.price;
-        updated++;
-
-      } catch (error) {
-        console.error("AFI price error:", symbol, error);
-        display.textContent = "Unavailable";
+  if (typeof window.runAnalysis !== "function") {
+    window.runAnalysis = function () {
+      const analysis = document.getElementById("analysis");
+      if (analysis) {
+        analysis.innerHTML =
+          "<p class='green'>Sample analysis interface activated.</p>" +
+          "<p class='muted'>Live market data and AI engine are not connected. No real trading signal is being generated.</p>";
       }
+
+      for (const id of ["sl", "tp", "rr"]) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = "--";
+      }
+    };
+  }
+
+  window.emergencyStop = function () {
+    if (typeof window.cancelAnalysis === "function") {
+      window.cancelAnalysis();
+    }
+    alert("AFI demo: No live trading engine is connected. No live orders were stopped.");
+  };
+
+  async function afiRefreshPrices() {
+    const button = document.getElementById("afi-refresh");
+    const status = document.getElementById("afi-price-status");
+
+    if (!button || !status || button.disabled) return;
+    if (window.AFI_ANALYSIS_RUNNING) {
+      status.textContent = "Price refresh paused while candle validation is running.";
+      return;
     }
 
-    status.textContent =
-      updated + " of 8 instruments updated. " +
-      "Last checked: " +
-      new Date().toLocaleTimeString();
+    button.disabled = true;
+    button.textContent = "Loading prices...";
 
-  } finally {
-    button.disabled = false;
-    button.textContent = "Refresh Market Prices";
+    let updated = 0;
+
+    try {
+      for (const [pair, symbol] of AFI_PAIRS) {
+        if (window.AFI_ANALYSIS_RUNNING) break;
+
+        const row = Array.from(document.querySelectorAll("#markets .market")).find(
+          item => item.querySelector("b")?.textContent.trim() === pair
+        );
+        const display = row?.querySelector("span");
+        if (!display) continue;
+
+        display.textContent = "Loading...";
+
+        try {
+          const url = `${AFI_API}?symbol=${encodeURIComponent(symbol)}`;
+          const response = await fetch(url, { cache: "no-store" });
+          const rawText = await response.text();
+          const data = rawText ? JSON.parse(rawText) : {};
+
+          if (!response.ok || data.price === undefined || data.price === null) {
+            throw new Error(data.error || "Unavailable");
+          }
+
+          display.textContent = String(data.price);
+          updated++;
+        } catch (error) {
+          console.error("AFI price error:", symbol, error);
+          display.textContent = "Unavailable";
+        }
+      }
+
+      status.textContent =
+        `${updated} of ${AFI_PAIRS.length} instruments updated. ` +
+        `Last checked: ${new Date().toLocaleTimeString()}`;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Refresh Market Prices";
+    }
   }
-}
 
-function afiInitMarketRefresh() {
-  const markets = document.getElementById("markets");
+  function afiInitMarketRefresh() {
+    const markets = document.getElementById("markets");
+    if (!markets) {
+      console.error("AFI markets container not found");
+      return;
+    }
 
-  if (!markets) {
-    console.error("AFI markets container not found");
-    return;
-  }
+    if (!document.getElementById("afi-refresh")) {
+      const button = document.createElement("button");
+      button.id = "afi-refresh";
+      button.type = "button";
+      button.textContent = "Refresh Market Prices";
+      button.addEventListener("click", afiRefreshPrices);
 
-  if (document.getElementById("afi-refresh")) return;
+      const status = document.createElement("p");
+      status.id = "afi-price-status";
+      status.className = "muted";
+      status.textContent = "Connecting to live market data...";
 
-  const button = document.createElement("button");
-  button.id = "afi-refresh";
-  button.textContent = "Refresh Market Prices";
-  button.onclick = afiRefreshPrices;
+      markets.appendChild(button);
+      markets.appendChild(status);
+    }
 
-  const status = document.createElement("p");
-  status.id = "afi-price-status";
-  status.className = "muted";
-  status.textContent = "Connecting to live market data...";
-
-  markets.appendChild(button);
-  markets.appendChild(status);
-
-  // Load prices immediately
-  afiRefreshPrices();
-if (window.AFI_ANALYSIS_RUNNING) return;
-  // Refresh every 60 seconds
-  if (afiRefreshTimer) {
-    clearInterval(afiRefreshTimer);
-  }
-
-  afiRefreshTimer = setInterval(function () {
     afiRefreshPrices();
-  }, 60000);
-}
 
- price refresh temporarily disabled.
-// This prevents ba// Automaticckground requests from consuming API credits.
+    if (afiRefreshTimer) {
+      clearInterval(afiRefreshTimer);
+    }
 
-</script>
-<script src="./signal-engine.js"></script>
-<script src="./afi-market-bridge.js"></script>  
-</body>
-    </html>
-  
+    afiRefreshTimer = setInterval(() => {
+      if (!window.AFI_ANALYSIS_RUNNING) {
+        afiRefreshPrices();
+      }
+    }, 60000);
