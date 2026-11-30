@@ -1,7 +1,6 @@
-
 /*
  * AFI FOREX INTELLIGENCE
- * Version: 1.0
+ * Version: 1.0.1
  * File: signal-engine.js
  *
  * Independent rule-based signal engine.
@@ -44,15 +43,30 @@
   }
 
   function normalizeTime(value) {
-    const number = Number(value);
+    if (value instanceof Date) {
+      const ms = value.getTime();
+      return Number.isFinite(ms) ? ms : NaN;
+    }
 
-    if (!Number.isFinite(number)) {
-      const parsed = new Date(value).getTime();
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return NaN;
+
+      // Pure numeric string -> treat as epoch seconds or milliseconds
+      if (/^[+-]?\d+(\.\d+)?$/.test(trimmed)) {
+        const num = Number(trimmed);
+        return num < 1e11 ? num * 1000 : num;
+      }
+
+      const parsed = Date.parse(trimmed);
       return Number.isFinite(parsed) ? parsed : NaN;
     }
 
-    // Convert Unix seconds to milliseconds.
-    return number < 100000000000 ? number * 1000 : number;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value < 1e11 ? value * 1000 : value;
+    }
+
+    return NaN;
   }
 
   function validateCandles(candles) {
@@ -63,16 +77,17 @@
     if (candles.length < CONFIG.minimumCandles) {
       throw new Error(
         "Insufficient candle history. At least " +
-        CONFIG.minimumCandles + " candles are required."
+          CONFIG.minimumCandles +
+          " candles are required."
       );
     }
 
     const clean = candles.map((candle) => ({
-      time: normalizeTime(candle.time),
-      open: Number(candle.open),
-      high: Number(candle.high),
-      low: Number(candle.low),
-      close: Number(candle.close)
+      time: normalizeTime(candle && (candle.time || candle.datetime)),
+      open: Number(candle && candle.open),
+      high: Number(candle && candle.high),
+      low: Number(candle && candle.low),
+      close: Number(candle && candle.close)
     }));
 
     for (const candle of clean) {
@@ -83,7 +98,9 @@
         !Number.isFinite(candle.low) ||
         !Number.isFinite(candle.close) ||
         candle.high < candle.low ||
-        candle.close <= 0
+        candle.close <= 0 ||
+        candle.open <= 0 ||
+        candle.low <= 0
       ) {
         throw new Error("Invalid candle data.");
       }
@@ -91,36 +108,50 @@
 
     clean.sort((a, b) => a.time - b.time);
 
-    return clean;
+    // Deduplicate identical timestamps, keeping the latest candle
+    const deduped = [];
+    for (const candle of clean) {
+      if (deduped.length > 0 && deduped[deduped.length - 1].time === candle.time) {
+        deduped[deduped.length - 1] = candle;
+      } else {
+        deduped.push(candle);
+      }
+    }
+
+    if (deduped.length < CONFIG.minimumCandles) {
+      throw new Error(
+        "Insufficient unique candles after deduplication. At least " +
+          CONFIG.minimumCandles +
+          " candles are required."
+      );
+    }
+
+    return deduped;
   }
 
   function ema(values, period) {
-    if (values.length < period) return null;
+    if (!Array.isArray(values) || values.length < period) return null;
 
     const multiplier = 2 / (period + 1);
 
-    let result = values
-      .slice(0, period)
-      .reduce((sum, value) => sum + value, 0) / period;
+    let result =
+      values.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
 
     for (let i = period; i < values.length; i++) {
-      result =
-        values[i] * multiplier +
-        result * (1 - multiplier);
+      result = values[i] * multiplier + result * (1 - multiplier);
     }
 
     return result;
   }
 
   function rsi(values, period = 14) {
-    if (values.length <= period) return null;
+    if (!Array.isArray(values) || values.length <= period) return null;
 
     let gains = 0;
     let losses = 0;
 
     for (let i = 1; i <= period; i++) {
       const change = values[i] - values[i - 1];
-
       if (change > 0) gains += change;
       if (change < 0) losses -= change;
     }
@@ -130,26 +161,21 @@
 
     for (let i = period + 1; i < values.length; i++) {
       const change = values[i] - values[i - 1];
-
       const gain = Math.max(change, 0);
       const loss = Math.max(-change, 0);
 
-      averageGain =
-        (averageGain * (period - 1) + gain) / period;
-
-      averageLoss =
-        (averageLoss * (period - 1) + loss) / period;
+      averageGain = (averageGain * (period - 1) + gain) / period;
+      averageLoss = (averageLoss * (period - 1) + loss) / period;
     }
 
     if (averageLoss === 0) return 100;
 
     const relativeStrength = averageGain / averageLoss;
-
     return 100 - 100 / (1 + relativeStrength);
   }
 
   function atr(candles, period = 14) {
-    if (candles.length <= period) return null;
+    if (!Array.isArray(candles) || candles.length <= period) return null;
 
     const ranges = [];
 
@@ -166,13 +192,11 @@
       );
     }
 
-    let result = ranges
-      .slice(0, period)
-      .reduce((sum, value) => sum + value, 0) / period;
+    let result =
+      ranges.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
 
     for (let i = period; i < ranges.length; i++) {
-      result =
-        (result * (period - 1) + ranges[i]) / period;
+      result = (result * (period - 1) + ranges[i]) / period;
     }
 
     return result;
@@ -193,17 +217,14 @@
       }
 
       if (!input.calendar || input.calendar.status !== "clear") {
-        return noSignal(
-          "Economic calendar status is not confirmed clear."
-        );
+        return noSignal("Economic calendar status is not confirmed clear.");
       }
 
       const candles = validateCandles(input.candles);
-      const closes = candles.map(c => c.close);
+      const closes = candles.map((c) => c.close);
 
       const latest = candles[candles.length - 1];
       const now = Date.now();
-
       const ageMinutes = (now - latest.time) / 60000;
 
       if (
@@ -248,18 +269,9 @@
         return noSignal("Spread is too high relative to volatility.");
       }
 
-      const previousCandles = candles.slice(
-        -(CONFIG.breakoutLookback + 1),
-        -1
-      );
-
-      const previousHigh = Math.max(
-        ...previousCandles.map(c => c.high)
-      );
-
-      const previousLow = Math.min(
-        ...previousCandles.map(c => c.low)
-      );
+      const previousCandles = candles.slice(-(CONFIG.breakoutLookback + 1), -1);
+      const previousHigh = Math.max(...previousCandles.map((c) => c.high));
+      const previousLow = Math.min(...previousCandles.map((c) => c.low));
 
       const bullishTrend =
         fastEMA > mediumEMA &&
@@ -312,14 +324,14 @@
       const targetDistance = stopDistance * CONFIG.riskReward;
 
       const stopLoss =
-        direction === "BUY"
-          ? entry - stopDistance
-          : entry + stopDistance;
+        direction === "BUY" ? entry - stopDistance : entry + stopDistance;
 
       const takeProfit =
-        direction === "BUY"
-          ? entry + targetDistance
-          : entry - targetDistance;
+        direction === "BUY" ? entry + targetDistance : entry - targetDistance;
+
+      if (!Number.isFinite(stopLoss) || stopLoss <= 0 || !Number.isFinite(takeProfit) || takeProfit <= 0) {
+        return noSignal("Calculated stop loss or take profit is invalid.");
+      }
 
       const precision = getPrecision(input.symbol || "");
 
@@ -342,14 +354,13 @@
         timestamp: new Date().toISOString(),
         execution: "MANUAL ONLY"
       };
-
     } catch (error) {
       return noSignal(error.message || "Unknown analysis error.");
     }
   }
 
   const AFIEngine = {
-    version: "1.0",
+    version: "1.0.1",
     evaluate,
     indicators: {
       ema,
@@ -363,5 +374,4 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = AFIEngine;
   }
-
 })(typeof globalThis !== "undefined" ? globalThis : this);
